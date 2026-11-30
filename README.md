@@ -206,3 +206,27 @@ that hardware. StanleyCA's public 050DCTWF project is preserved under
 See [CREDITS.md](CREDITS.md) for full attribution, including the additional
 research consulted. myQ and Chamberlain are trademarks of the Chamberlain
 Group; this project is not affiliated with Chamberlain Group.
+
+## Security reporting
+
+Use the repository's [security policy](https://github.com/cbusillo/myq-local-hass-addons/security/policy) to report a vulnerability.
+
+Omit enrollment files, device identifiers, raw captures, and network details.
+
+### Supported versions
+
+Only the latest release of the add-on is supported. Fixes ship in a new release
+built from `main`.
+
+### Scope
+
+This add-on can open and close garage doors, so reports about these are
+especially important:
+
+- moving a door without an explicit, authorized command;
+- exposing enrollment material, credentials, or device identifiers;
+- unsafe handling of data received from the device or the MQTT broker; and
+- dependency, container image, or GitHub Actions supply-chain problems.
+
+Problems in myQ device firmware or Chamberlain services should go to
+Chamberlain.
