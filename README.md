@@ -145,7 +145,10 @@ Only freshly authenticated, target-matched status reports drive availability.
 State `2` is closed; state `9` is not closed. The Home Assistant cover uses
 `open` for not-closed, which includes partial opening; it does not claim 100%
 travel. Commands do not optimistically change state. Unknown or stale status
-makes the cover unavailable.
+makes the cover unavailable after a 30-second grace period. The hub ends its
+session every few hours and usually reconnects within a second; during the
+grace period the cover keeps its last confirmed state, a fresh report replaces
+it at once, and motion commands are refused until the new session reports.
 
 Motion requires an explicit `OPEN` or `CLOSE` publication, controls enabled,
 a current hub connection and matching fresh state. Retained and duplicate

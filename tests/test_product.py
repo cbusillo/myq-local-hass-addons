@@ -425,6 +425,50 @@ class BridgeTests(unittest.TestCase):
         self.b.publish_state(9, True)
         self.assertEqual(self.b.client.publish.call_count, 4)
 
+    def test_brief_hub_reconnect_keeps_the_door_available(self):
+        # Breaks if a hub session ending flaps Home Assistant to unavailable.
+        self.b.client.publish.reset_mock()
+        self.b.new_hub_session()
+        self.b.publish_state(None, False)  # new session, no status yet
+        self.now = 1
+        self.b.expire_reconnect_grace()
+        self.b.publish_state(2, True)
+        self.b.client.publish.assert_not_called()
+
+    def test_door_moving_during_reconnect_is_published_at_once(self):
+        # Breaks if the grace period delays a real state change.
+        self.b.client.publish.reset_mock()
+        self.b.new_hub_session()
+        self.now = 1
+        self.b.publish_state(9, True)
+        self.b.client.publish.assert_any_call(
+            "myq_local/testnode/state", "open", retain=True
+        )
+
+    def test_hub_gone_past_grace_makes_the_door_unavailable(self):
+        # Breaks if the grace period hides a real outage.
+        self.b.client.publish.reset_mock()
+        self.b.new_hub_session()
+        self.now = 29
+        self.b.expire_reconnect_grace()
+        self.b.client.publish.assert_not_called()
+        self.now = 30
+        self.b.expire_reconnect_grace()
+        self.b.client.publish.assert_any_call(
+            "myq_local/testnode/availability", "offline", retain=True
+        )
+        self.b.client.publish.reset_mock()
+        self.b.publish_state(2, True)
+        self.b.client.publish.assert_any_call(
+            "myq_local/testnode/availability", "online", retain=True
+        )
+
+    def test_commands_stop_during_reconnect_grace(self):
+        # Breaks if showing the last state also lets motion through.
+        self.b.new_hub_session()
+        self.b.on_message(None, None, self.message())
+        self.assertIsNone(self.b.take_command())
+
     def test_discovery_exposes_only_validated_controls(self):
         row = self.b.discovery()
         self.assertFalse(row["optimistic"])
