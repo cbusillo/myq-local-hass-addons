@@ -49,6 +49,7 @@ def run_server(
             try:
                 connection, address = listener.accept()
             except TimeoutError:
+                bridge.expire_reconnect_grace()
                 continue
             bridge.new_hub_session()
             try:
@@ -113,6 +114,11 @@ def run_server(
                                 LOG.info("Explicit %s request sent once", action)
             except (OSError, ValueError, UnicodeError) as error:
                 # No exception strings from TLS/network/profile data in logs.
-                LOG.info("Hub session ended: %s", type(error).__name__)
+                # ProtocolError carries only a fixed parser code, such as
+                # "short_string", which shows what the parser rejected.
+                if isinstance(error, ProtocolError):
+                    LOG.info("Hub session ended: ProtocolError %s", error)
+                else:
+                    LOG.info("Hub session ended: %s", type(error).__name__)
             finally:
                 bridge.new_hub_session()

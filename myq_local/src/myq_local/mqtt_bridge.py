@@ -24,11 +24,25 @@ class BrokerSettings:
     tls: bool = False
 
 
+# The hub ends its TLS session every few hours and reconnects about a second
+# later. Keep showing the last confirmed state for this long before Home
+# Assistant is told the door is unavailable. Commands stop at once regardless.
+RECONNECT_GRACE_SECONDS = 30
+
+
 class Bridge:
     def __init__(
-        self, settings, node_id, name, control_enabled=False, clock=time.monotonic
+        self,
+        settings,
+        node_id,
+        name,
+        control_enabled=False,
+        clock=time.monotonic,
+        reconnect_grace=RECONNECT_GRACE_SECONDS,
     ):
         self.clock = clock
+        self.reconnect_grace = reconnect_grace
+        self.unavailable_since = None
         self.prefix = f"myq_local/{node_id}"
         self.node_id, self.name = node_id, name
         self.control_enabled = control_enabled
@@ -207,6 +221,18 @@ class Bridge:
     def publish_state(self, state, fresh):
         with self.lock:
             self.hub_available = fresh and state in (2, 9)
+            if self.hub_available:
+                self.unavailable_since = None
+            else:
+                state = None
+                if self.unavailable_since is None:
+                    self.unavailable_since = self.clock()
+                if (
+                    self.last_published is not None
+                    and self.last_published[1]
+                    and self.clock() - self.unavailable_since < self.reconnect_grace
+                ):
+                    return
         if self.connected.is_set():
             current = (state, self.hub_available)
             if current == self.last_published:
@@ -219,6 +245,11 @@ class Bridge:
                 "online" if self.hub_available else "offline",
                 retain=True,
             )
+
+    def expire_reconnect_grace(self):
+        """Called while no hub session is open: publish offline once grace ends."""
+        if self.unavailable_since is not None:
+            self.publish_state(None, False)
 
     def start(self):
         self.client.connect_async(
