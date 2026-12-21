@@ -386,7 +386,7 @@ class EnrollmentTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(code, 0)
-            acquire.assert_called_once_with(None)
+            acquire.assert_called_once_with(None, probe="stlink")
             self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
             combined = stdout.getvalue() + stderr.getvalue()
             self.assertNotIn(IDENTITY.decode(), combined)
@@ -477,6 +477,149 @@ class EnrollmentTests(unittest.TestCase):
             self.assertEqual(code, 2)
             acquire.assert_not_called()
             self.assertFalse(output.exists())
+
+
+OPENOCD_DIR = Path(__file__).resolve().parents[1] / "myq_local/src/myq_local/openocd"
+
+
+def _page_output(region, address):
+    page = (address - 0x08000000 - PAGE_BASE) // PAGE_SIZE
+    data = region[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
+    lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
+    lines.extend(
+        f"PAGE_WORD 0x{address + offset:08x} "
+        f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
+        for offset in range(0, PAGE_SIZE, 4)
+    )
+    lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
+    return "\n".join(lines)
+
+
+class FlipperDapProbeTests(unittest.TestCase):
+    def test_flipper_dap_reads_without_a_voltage_line(self):
+        region = g0401_image()[PAGE_BASE : PAGE_BASE + PAGE_COUNT * PAGE_SIZE]
+        calls = []
+
+        def fake_run(argv, _timeout):
+            calls.append(argv)
+            if "--version" in argv:
+                return "Open On-Chip Debugger 0.12.0\n"
+            if argv[-1] == "init; shutdown":
+                return "Info : CMSIS-DAP: SWD supported\nInfo : SWD DPIDR 0x6ba02477\n"
+            return _page_output(region, int(argv[-1].split()[1]))
+
+        with patch("myq_local.acquire._run", side_effect=fake_run):
+            acquired, voltage = acquire_g0401_pages(
+                Path(sys.executable), probe="flipper-dap"
+            )
+        self.assertEqual(acquired, region)
+        self.assertIsNone(voltage)
+        self.assertEqual(len(calls), 8)
+        configs = {argv[2] for argv in calls[1:]}
+        self.assertEqual({Path(c).name for c in configs}, {"g0401-cmsis-dap.cfg"})
+
+    def test_stlink_still_requires_its_voltage_line(self):
+        with (
+            patch(
+                "myq_local.acquire._run",
+                side_effect=[
+                    "Open On-Chip Debugger 0.12.0\n",
+                    "Info : SWD DPIDR 0x6ba02477\n",
+                ],
+            ),
+            self.assertRaisesRegex(AcquisitionError, "target_voltage_unavailable"),
+        ):
+            acquire_g0401_pages(Path(sys.executable))
+
+    def test_flipper_dap_still_checks_the_debug_identity(self):
+        with (
+            patch(
+                "myq_local.acquire._run",
+                side_effect=[
+                    "Open On-Chip Debugger 0.12.0\n",
+                    "Info : SWD DPIDR 0x00000001\n",
+                ],
+            ),
+            self.assertRaisesRegex(AcquisitionError, "debug_port_identity"),
+        ):
+            acquire_g0401_pages(Path(sys.executable), probe="flipper-dap")
+
+    def test_flipper_dap_keeps_the_voltage_range_if_one_is_reported(self):
+        with (
+            patch(
+                "myq_local.acquire._run",
+                side_effect=[
+                    "Open On-Chip Debugger 0.12.0\n",
+                    "Info : Target voltage: 1.80\nInfo : SWD DPIDR 0x6ba02477\n",
+                ],
+            ),
+            self.assertRaisesRegex(AcquisitionError, "target_voltage_outside"),
+        ):
+            acquire_g0401_pages(Path(sys.executable), probe="flipper-dap")
+
+    def test_unknown_probe_is_refused_before_openocd_runs(self):
+        with (
+            patch("myq_local.acquire._run") as run,
+            self.assertRaisesRegex(AcquisitionError, "unsupported_debug_probe"),
+        ):
+            acquire_g0401_pages(Path(sys.executable), probe="jlink")
+        run.assert_not_called()
+
+    def test_cmsis_dap_config_differs_only_in_adapter_lines(self):
+        def lines(name):
+            return [
+                line.strip()
+                for line in (OPENOCD_DIR / name).read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+
+        stlink, flipper = lines("g0401.cfg"), lines("g0401-cmsis-dap.cfg")
+        adapter = ("adapter driver", "st-link", "cmsis_dap", "transport select")
+        self.assertEqual(
+            [x for x in stlink if not x.startswith(adapter)],
+            [x for x in flipper if not x.startswith(adapter)],
+        )
+        self.assertIn("adapter driver cmsis-dap", flipper)
+        self.assertIn("cmsis_dap_vid_pid 0x0483 0x5740", flipper)
+        self.assertIn("transport select swd", flipper)
+        self.assertFalse(any("st-link" in x or "dapdirect" in x for x in flipper))
+
+    def test_acquire_cli_flipper_dap_wiring_and_no_voltage_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "enrollment.json"
+            region = g0401_image()[PAGE_BASE : PAGE_BASE + PAGE_COUNT * PAGE_SIZE]
+            stdout, stderr = StringIO(), StringIO()
+            with (
+                patch("builtins.input", return_value="READY"),
+                patch(
+                    "myq_local.enroll.acquire_g0401_pages",
+                    return_value=(region, None),
+                ) as acquire,
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                code = main(
+                    [
+                        "acquire",
+                        "--model",
+                        "MYQ-G0401-ES",
+                        "--firmware",
+                        "1.10",
+                        "--output",
+                        str(output),
+                        "--probe",
+                        "flipper-dap",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            acquire.assert_called_once_with(None, probe="flipper-dap")
+            text = stdout.getvalue() + stderr.getvalue()
+            self.assertIn("Flipper GPIO pin 8 (GND) to J3 pin 3", text)
+            self.assertIn("target voltage not measured", text)
+            self.assertNotIn(" V. Enrollment", text)
+            self.assertNotIn(IDENTITY.decode(), text)
+            self.assertNotIn(KEY.hex(), text)
+            self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

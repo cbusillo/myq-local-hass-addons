@@ -21,6 +21,11 @@ EXPECTED_DPIDR = "0x6ba02477"
 EXPECTED_AP1 = "0x84770001"
 MIN_TARGET_VOLTAGE = 3.0
 MAX_TARGET_VOLTAGE = 3.6
+# Debug probes and their OpenOCD configurations. Only the ST-Link reports target
+# voltage to OpenOCD 0.12.0 ("Target voltage:" comes from its driver alone), so
+# the CMSIS-DAP path rests on the exact DPIDR/AP1 identities instead.
+PROBES = {"stlink": "g0401.cfg", "flipper-dap": "g0401-cmsis-dap.cfg"}
+VOLTAGE_REPORTING_PROBES = {"stlink"}
 
 
 def find_openocd(explicit: Path | None = None) -> Path:
@@ -84,12 +89,16 @@ def _require_supported_version(openocd: Path) -> None:
         raise AcquisitionError("openocd_version_must_be_0_12_0")
 
 
-def _connection_preflight(openocd: Path, config: Path) -> float:
+def _connection_preflight(
+    openocd: Path, config: Path, voltage_required: bool = True
+) -> float | None:
     output = _run([str(openocd), "-f", str(config), "-c", "init; shutdown"], 10)
     identities = re.findall(r"\bSWD DPIDR (0x[0-9a-fA-F]+)", output)
     if identities != [EXPECTED_DPIDR]:
         raise AcquisitionError("unexpected_or_missing_debug_port_identity")
     voltages = re.findall(r"Target voltage:\s*([0-9]+(?:\.[0-9]+)?)", output)
+    if not voltages and not voltage_required:
+        return None
     if len(voltages) != 1:
         raise AcquisitionError("target_voltage_unavailable")
     voltage = float(voltages[0])
@@ -121,16 +130,22 @@ def _parse_page(output: str, address: int) -> bytes:
     return b"".join(value.to_bytes(4, "little") for _, value in words)
 
 
-def acquire_g0401_pages(openocd_path: Path | None = None) -> tuple[bytes, float]:
+def acquire_g0401_pages(
+    openocd_path: Path | None = None, probe: str = "stlink"
+) -> tuple[bytes, float | None]:
     """Read the three credential pages twice and return them only when they match."""
+    if probe not in PROBES:
+        raise AcquisitionError("unsupported_debug_probe")
     openocd = find_openocd(openocd_path)
     resources = Path(__file__).with_name("openocd")
-    config = resources / "g0401.cfg"
+    config = resources / PROBES[probe]
     operation = resources / "read_g0401_page.tcl"
     if not config.is_file() or not operation.is_file():
         raise AcquisitionError("openocd_resources_unavailable")
     _require_supported_version(openocd)
-    voltage = _connection_preflight(openocd, config)
+    voltage = _connection_preflight(
+        openocd, config, voltage_required=probe in VOLTAGE_REPORTING_PROBES
+    )
     pages = []
     for page in range(PAGE_COUNT):
         address = 0x08000000 + PAGE_BASE + page * PAGE_SIZE

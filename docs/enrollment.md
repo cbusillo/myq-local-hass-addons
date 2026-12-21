@@ -87,6 +87,33 @@ The packaged command includes the exact wiring, identity, voltage, address, and
 stop guards. A failed read stops without automatically changing voltage or
 clock speed, retrying, or writing anything to the hub.
 
+## Flipper Zero instead of an ST-Link/V2
+
+`--probe flipper-dap` runs the same read through a Flipper Zero. Its DAP Link app
+turns it into a CMSIS-DAP v2 adapter, which OpenOCD 0.12.0 drives through
+`g0401-cmsis-dap.cfg` instead of `g0401.cfg`. Only the adapter and transport lines
+differ between the two files.
+
+Open the app (GPIO, then DAP Link), leave its SWD pins at the default 2 and 3, and
+connect the Flipper to the computer by USB. Power the hub from its normal adapter
+and connect three wires:
+
+| Flipper Zero pin | J3 pin | Signal |
+| --- | --- | --- |
+| 8 (GND) | 3 | Ground |
+| 3 (A6) | 2 | SWDIO |
+| 2 (A7) | 4 | SWCLK |
+
+Leave J3 pin 1 and Flipper pins 1 (5V), 4 (A4, the app's reset line), and 9 (3V3)
+disconnected.
+
+OpenOCD 0.12.0 prints no target voltage for a CMSIS-DAP adapter, so with this probe
+the command skips the voltage check and says so in its result. The DPIDR and AP1
+identities and the two matching reads of every page are still required.
+
+On Linux, give your user access to the adapter with a udev rule for USB ID
+`0483:5740`, or OpenOCD cannot open it.
+
 ## Intended guided workflow
 
 The next supported installer should:
@@ -130,9 +157,9 @@ identity, or sensor-family mismatches. It never chooses a hardware profile from
 ambiguous probe output. Output uses a newly created owner-only file and is never
 printed.
 
-The G0401 profile includes bounded ST-Link/V2 acquisition for the three required
-pages. It requires the user to confirm the exact model and firmware, checks
-voltage plus DP/AP identities, and performs two independent reads of every page. It creates no
+The G0401 profile includes bounded ST-Link/V2 or Flipper Zero acquisition for the
+three required pages. It requires the user to confirm the exact model and firmware, checks
+voltage (ST-Link/V2 only) plus DP/AP identities, and performs two independent reads of every page. It creates no
 firmware image and stops without an output on a disconnect or mismatch. The
 050DCTWF profile still imports a dump rather than controlling a CH341
 programmer. Its `device_id` remains a separate decrypted-traffic result.
