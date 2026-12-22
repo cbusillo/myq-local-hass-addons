@@ -153,6 +153,12 @@ def run():
                 return len(binding["candidates"]) == 1
 
             wait(binding_ready)
+
+            def discovery_received() -> bool:
+                components = {topic.split("/")[1] for topic, _ in messages.copy()}
+                return {"cover", "button"} <= components
+
+            wait(discovery_received)
             configs = [
                 (topic, json.loads(payload))
                 for topic, payload in messages
