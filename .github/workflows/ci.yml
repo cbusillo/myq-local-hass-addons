@@ -61,6 +61,7 @@ jobs:
               "myq_local/acquire.py",
               "myq_local/enroll.py",
               "myq_local/openocd/g0401.cfg",
+              "myq_local/openocd/g0401-cmsis-dap.cfg",
               "myq_local/openocd/read_g0401_page.tcl",
               "myq_local/_community/fwtool.py",
               "myq_local/_community/psmtool.py",
