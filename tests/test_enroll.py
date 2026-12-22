@@ -85,6 +85,22 @@ def image_050():
     return bytes(data)
 
 
+def _page_at(region: bytes, address: int) -> bytes:
+    start = address - 0x08000000 - PAGE_BASE
+    return region[start : start + PAGE_SIZE]
+
+
+def _page_output(data: bytes, address: int) -> str:
+    lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
+    lines.extend(
+        f"PAGE_WORD 0x{address + offset:08x} "
+        f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
+        for offset in range(0, PAGE_SIZE, 4)
+    )
+    lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
+    return "\n".join(lines)
+
+
 class EnrollmentTests(unittest.TestCase):
     def test_g0401_extracts_current_records(self):
         result = extract_g0401(g0401_image(), DOOR)
@@ -198,16 +214,7 @@ class EnrollmentTests(unittest.TestCase):
             if command == "init; shutdown":
                 return "Info : Target voltage: 3.23\nInfo : SWD DPIDR 0x6ba02477\n"
             address = int(command.split()[1])
-            page = (address - 0x08000000 - PAGE_BASE) // PAGE_SIZE
-            data = region[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
-            lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
-            lines.extend(
-                f"PAGE_WORD 0x{address + offset:08x} "
-                f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-                for offset in range(0, PAGE_SIZE, 4)
-            )
-            lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
-            return "\n".join(lines)
+            return _page_output(_page_at(region, address), address)
 
         with patch("myq_local.acquire._run", side_effect=fake_run):
             acquired, voltage = acquire_g0401_pages(Path(sys.executable))
@@ -233,14 +240,7 @@ class EnrollmentTests(unittest.TestCase):
             page_reads += 1
             if page_reads == 2:
                 data[0] ^= 1
-            lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
-            lines.extend(
-                f"PAGE_WORD 0x{address + offset:08x} "
-                f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-                for offset in range(0, PAGE_SIZE, 4)
-            )
-            lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
-            return "\n".join(lines)
+            return _page_output(data, address)
 
         with (
             patch("myq_local.acquire._run", side_effect=fake_run),
@@ -306,35 +306,20 @@ class EnrollmentTests(unittest.TestCase):
     def test_page_parser_rejects_openocd_error(self):
         address = 0x08000000 + PAGE_BASE
         data = b"\xff" * PAGE_SIZE
-        lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001", "Error: fault"]
-        lines.extend(
-            f"PAGE_WORD 0x{address + offset:08x} "
-            f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-            for offset in range(0, PAGE_SIZE, 4)
-        )
-        lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
+        output = f"Error: fault\n{_page_output(data, address)}"
         with self.assertRaisesRegex(AcquisitionError, "reported_error"):
-            _parse_page("\n".join(lines), address)
+            _parse_page(output, address)
 
     def test_page_parser_rejects_shifted_words_and_missing_marker(self):
         address = 0x08000000 + PAGE_BASE
         data = b"\xff" * PAGE_SIZE
-
-        def output(start, include_marker):
-            lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
-            lines.extend(
-                f"PAGE_WORD 0x{start + offset:08x} "
-                f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-                for offset in range(0, PAGE_SIZE, 4)
-            )
-            if include_marker:
-                lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
-            return "\n".join(lines)
+        words, marker = _page_output(data, address).rsplit("\n", 1)
+        shifted_words = _page_output(data, address + 4).rsplit("\n", 1)[0]
 
         with self.assertRaisesRegex(AcquisitionError, "misaddressed"):
-            _parse_page(output(address + 4, True), address)
+            _parse_page(f"{shifted_words}\n{marker}", address)
         with self.assertRaisesRegex(AcquisitionError, "completion_marker"):
-            _parse_page(output(address, False), address)
+            _parse_page(words, address)
 
     def test_acquisition_rejects_other_openocd_versions(self):
         with (
@@ -479,19 +464,6 @@ class EnrollmentTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
 
-def _page_output(region, address):
-    page = (address - 0x08000000 - PAGE_BASE) // PAGE_SIZE
-    data = region[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
-    lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
-    lines.extend(
-        f"PAGE_WORD 0x{address + offset:08x} "
-        f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-        for offset in range(0, PAGE_SIZE, 4)
-    )
-    lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
-    return "\n".join(lines)
-
-
 class FlipperDapProbeTests(unittest.TestCase):
     def test_flipper_dap_reads_without_a_voltage_line(self):
         region = g0401_image()[PAGE_BASE : PAGE_BASE + PAGE_COUNT * PAGE_SIZE]
@@ -503,7 +475,8 @@ class FlipperDapProbeTests(unittest.TestCase):
                 return "Open On-Chip Debugger 0.12.0\n"
             if argv[-1] == "init; shutdown":
                 return "Info : CMSIS-DAP: SWD supported\nInfo : SWD DPIDR 0x6ba02477\n"
-            return _page_output(region, int(argv[-1].split()[1]))
+            address = int(argv[-1].split()[1])
+            return _page_output(_page_at(region, address), address)
 
         with patch("myq_local.acquire._run", side_effect=fake_run):
             acquired, voltage = acquire_g0401_pages(
