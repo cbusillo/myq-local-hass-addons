@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
-from myq_local.acquire import AcquisitionError, acquire_g0401_pages
+from myq_local.acquire import PROBES, AcquisitionError, acquire_g0401_pages
 
 
 class EnrollmentError(ValueError):
@@ -254,13 +254,20 @@ def _parser() -> argparse.ArgumentParser:
     extract.add_argument("--door-id-file", type=Path)
     extract.add_argument("--output", required=True, type=Path)
     acquire = sub.add_parser(
-        "acquire", help="read G0401 enrollment directly through an ST-Link/V2"
+        "acquire",
+        help="read G0401 enrollment directly through an ST-Link/V2 or a Flipper Zero",
     )
     acquire.add_argument("--model", required=True, choices=("MYQ-G0401-ES",))
     acquire.add_argument("--firmware", required=True, choices=("1.10",))
     acquire.add_argument("--door-id-file", type=Path)
     acquire.add_argument("--output", required=True, type=Path)
     acquire.add_argument("--openocd", type=Path)
+    acquire.add_argument(
+        "--probe",
+        choices=tuple(PROBES),
+        default="stlink",
+        help="ST-Link/V2 (default) or a Flipper Zero running its DAP Link app",
+    )
     return parser
 
 
@@ -268,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "profiles":
         print(
-            "MYQ-G0401-ES  maintained  guided ST-Link/SWD credential-page acquisition"
+            "MYQ-G0401-ES  maintained  guided SWD credential-page acquisition (ST-Link/V2 or Flipper Zero)"
         )
         print(
             "050DCTWF       community   CH341/SPI image; this tool imports an existing verified dump"
@@ -285,11 +292,23 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "acquire":
             output_fd = reserve_private(args.output)
             try:
-                print(
-                    "Connect only ST-Link/V2 GND to J3 pin 3, SWDIO to pin 2, "
-                    "and SWCLK to pin 4. Power the hub with its normal adapter. "
-                    "Leave J3 pin 1, reset, SWIM, 3.3 V, and 5 V disconnected."
-                )
+                if args.probe == "flipper-dap":
+                    print(
+                        "Open the DAP Link app on the Flipper Zero with its SWD pins "
+                        "at the default 2/3 and connect it to this computer by USB. "
+                        "Connect only Flipper GPIO pin 8 (GND) to J3 pin 3, pin 3 "
+                        "(A6, the app's SWDIO) to J3 pin 2, and pin 2 (A7, the app's "
+                        "SWCLK) to J3 pin 4. Power the hub with its normal adapter. "
+                        "Leave J3 pin 1 and Flipper pins 1 (5V), 4 (A4, the app's "
+                        "reset) and 9 (3V3) disconnected. This probe cannot measure "
+                        "target voltage; the check rests on the debug identities."
+                    )
+                else:
+                    print(
+                        "Connect only ST-Link/V2 GND to J3 pin 3, SWDIO to pin 2, "
+                        "and SWCLK to pin 4. Power the hub with its normal adapter. "
+                        "Leave J3 pin 1, reset, SWIM, 3.3 V, and 5 V disconnected."
+                    )
                 print(
                     "The reader performs one preflight and two reads of each of "
                     "three credential pages. It never resets, halts, or writes "
@@ -303,14 +322,20 @@ def main(argv: list[str] | None = None) -> int:
                     ) from error
                 if confirmation != "READY":
                     raise EnrollmentError("fixture_confirmation_not_received")
-                region, voltage = acquire_g0401_pages(args.openocd)
+                region, voltage = acquire_g0401_pages(args.openocd, probe=args.probe)
                 credentials = extract_g0401_region(region, door_id)
                 finish_private(output_fd, credentials.payload())
             except BaseException:
                 abort_private(args.output, output_fd)
                 raise
+            checked = (
+                f"Connection verified at {voltage:.2f} V."
+                if voltage is not None
+                else "Connection verified by debug identity (target voltage "
+                "not measured by this probe)."
+            )
             print(
-                f"Connection verified at {voltage:.2f} V. Enrollment written "
+                f"{checked} Enrollment written "
                 "privately for MYQ-G0401-ES after six matching page reads: "
                 f"{args.output}"
             )
