@@ -132,12 +132,12 @@ uv run myq-enroll acquire \
 ```
 
 Read the displayed wiring check and type `READY` only after the contacts are
-stable. The command checks target voltage and the known debug identities, then
-reads each of the three credential pages twice. Any disconnect, incomplete
-page, identity change, or byte mismatch stops the run without retrying or
-creating the output. It does not reset or halt the CPU, write target memory,
-or save firmware bytes. After a successful result, power down the hub before
-removing the fixture.
+stable. The command checks the known debug identities and, with the ST-Link/V2,
+target voltage. It then reads each of the three credential pages twice. Any
+disconnect, incomplete page, identity change, or byte mismatch stops the run
+without retrying or creating the output. It does not reset or halt the CPU,
+write target memory, or save firmware bytes. After a successful result, power
+down the hub before removing the fixture.
 
 A Flipper Zero running its DAP Link app can take the ST-Link's place. Add
 `--probe flipper-dap` to the same command and use the

@@ -83,9 +83,10 @@ The remaining limits are:
 - The physical fixture has been proven on one specimen but still needs another
   owner to reproduce it before the workflow is described as broadly qualified.
 
-The packaged command includes the exact wiring, identity, voltage, address, and
-stop guards. A failed read stops without automatically changing voltage or
-clock speed, retrying, or writing anything to the hub.
+The packaged command includes the exact wiring, identity, address, and stop
+guards, plus a voltage guard with the ST-Link/V2. A failed read stops without
+automatically changing voltage or clock speed, retrying, or writing anything to
+the hub.
 
 ## Flipper Zero instead of an ST-Link/V2
 
@@ -111,15 +112,21 @@ OpenOCD 0.12.0 prints no target voltage for a CMSIS-DAP adapter, so with this pr
 the command skips the voltage check and says so in its result. The DPIDR and AP1
 identities and the two matching reads of every page are still required.
 
-On Linux, give your user access to the adapter with a udev rule for USB ID
-`0483:5740`, or OpenOCD cannot open it.
+On Linux, OpenOCD cannot open the adapter until your user has access to it. Many
+other devices use USB ID `0483:5740`, so match the manufacturer in the udev rule
+as well, and name a group your user is in:
+
+```udev
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="5740", ATTR{manufacturer}=="Flipper Devices Inc.", MODE="0660", GROUP="plugdev"
+```
 
 ## Intended guided workflow
 
 The next supported installer should:
 
 1. Confirm the exact MYQ-G0401-ES hardware and firmware before connecting.
-2. Show the physical fixture and verify voltage, ground, and debug identity.
+2. Show the physical fixture and verify ground, debug identity, and, when the
+   probe reports it, voltage.
 3. Perform read-only, bounded, checkpointed acquisition with two matching reads
    for every required region.
 4. Select current records according to the firmware's append-log rules rather
@@ -149,7 +156,7 @@ profiles:
 
 | Profile | Acquisition input | Parser | Support |
 |---|---|---|---|
-| MYQ-G0401-ES firmware 1.10 | Guided ST-Link read of three mapped pages, or an existing exact 8 MiB mapped image; sensor binding follows from authenticated inventory | Realtek append-log selection plus the audited key unwrap | Maintained experimental |
+| MYQ-G0401-ES firmware 1.10 | Guided ST-Link/V2 or Flipper Zero read of three mapped pages, or an existing exact 8 MiB mapped image; sensor binding follows from authenticated inventory | Realtek append-log selection plus the audited key unwrap | Maintained experimental |
 | 050DCTWF | Exact 4 MiB or 8 MiB SPI image | Preserved StanleyCA WMPT/PSMv2 parser and key unwrap | Community |
 
 The assistant requires an explicit model and refuses size, partition, record,

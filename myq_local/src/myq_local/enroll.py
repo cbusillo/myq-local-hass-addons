@@ -254,7 +254,8 @@ def _parser() -> argparse.ArgumentParser:
     extract.add_argument("--door-id-file", type=Path)
     extract.add_argument("--output", required=True, type=Path)
     acquire = sub.add_parser(
-        "acquire", help="read G0401 enrollment directly through an ST-Link/V2"
+        "acquire",
+        help="read G0401 enrollment directly through an ST-Link/V2 or a Flipper Zero",
     )
     acquire.add_argument("--model", required=True, choices=("MYQ-G0401-ES",))
     acquire.add_argument("--firmware", required=True, choices=("1.10",))
@@ -274,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "profiles":
         print(
-            "MYQ-G0401-ES  maintained  guided ST-Link/SWD credential-page acquisition"
+            "MYQ-G0401-ES  maintained  guided SWD credential-page acquisition (ST-Link/V2 or Flipper Zero)"
         )
         print(
             "050DCTWF       community   CH341/SPI image; this tool imports an existing verified dump"

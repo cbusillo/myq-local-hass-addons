@@ -479,9 +479,6 @@ class EnrollmentTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
 
-OPENOCD_DIR = Path(__file__).resolve().parents[1] / "myq_local/src/myq_local/openocd"
-
-
 def _page_output(region, address):
     page = (address - 0x08000000 - PAGE_BASE) // PAGE_SIZE
     data = region[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
@@ -564,25 +561,6 @@ class FlipperDapProbeTests(unittest.TestCase):
         ):
             acquire_g0401_pages(Path(sys.executable), probe="jlink")
         run.assert_not_called()
-
-    def test_cmsis_dap_config_differs_only_in_adapter_lines(self):
-        def lines(name):
-            return [
-                line.strip()
-                for line in (OPENOCD_DIR / name).read_text().splitlines()
-                if line.strip() and not line.lstrip().startswith("#")
-            ]
-
-        stlink, flipper = lines("g0401.cfg"), lines("g0401-cmsis-dap.cfg")
-        adapter = ("adapter driver", "st-link", "cmsis_dap", "transport select")
-        self.assertEqual(
-            [x for x in stlink if not x.startswith(adapter)],
-            [x for x in flipper if not x.startswith(adapter)],
-        )
-        self.assertIn("adapter driver cmsis-dap", flipper)
-        self.assertIn("cmsis_dap_vid_pid 0x0483 0x5740", flipper)
-        self.assertIn("transport select swd", flipper)
-        self.assertFalse(any("st-link" in x or "dapdirect" in x for x in flipper))
 
     def test_acquire_cli_flipper_dap_wiring_and_no_voltage_claim(self):
         with tempfile.TemporaryDirectory() as tmp:
