@@ -85,6 +85,22 @@ def image_050():
     return bytes(data)
 
 
+def _page_at(region: bytes, address: int) -> bytes:
+    start = address - 0x08000000 - PAGE_BASE
+    return region[start : start + PAGE_SIZE]
+
+
+def _page_output(data: bytes, address: int) -> str:
+    lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
+    lines.extend(
+        f"PAGE_WORD 0x{address + offset:08x} "
+        f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
+        for offset in range(0, PAGE_SIZE, 4)
+    )
+    lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
+    return "\n".join(lines)
+
+
 class EnrollmentTests(unittest.TestCase):
     def test_g0401_extracts_current_records(self):
         result = extract_g0401(g0401_image(), DOOR)
@@ -198,16 +214,7 @@ class EnrollmentTests(unittest.TestCase):
             if command == "init; shutdown":
                 return "Info : Target voltage: 3.23\nInfo : SWD DPIDR 0x6ba02477\n"
             address = int(command.split()[1])
-            page = (address - 0x08000000 - PAGE_BASE) // PAGE_SIZE
-            data = region[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
-            lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
-            lines.extend(
-                f"PAGE_WORD 0x{address + offset:08x} "
-                f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-                for offset in range(0, PAGE_SIZE, 4)
-            )
-            lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
-            return "\n".join(lines)
+            return _page_output(_page_at(region, address), address)
 
         with patch("myq_local.acquire._run", side_effect=fake_run):
             acquired, voltage = acquire_g0401_pages(Path(sys.executable))
@@ -233,14 +240,7 @@ class EnrollmentTests(unittest.TestCase):
             page_reads += 1
             if page_reads == 2:
                 data[0] ^= 1
-            lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
-            lines.extend(
-                f"PAGE_WORD 0x{address + offset:08x} "
-                f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-                for offset in range(0, PAGE_SIZE, 4)
-            )
-            lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
-            return "\n".join(lines)
+            return _page_output(data, address)
 
         with (
             patch("myq_local.acquire._run", side_effect=fake_run),
@@ -306,35 +306,20 @@ class EnrollmentTests(unittest.TestCase):
     def test_page_parser_rejects_openocd_error(self):
         address = 0x08000000 + PAGE_BASE
         data = b"\xff" * PAGE_SIZE
-        lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001", "Error: fault"]
-        lines.extend(
-            f"PAGE_WORD 0x{address + offset:08x} "
-            f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-            for offset in range(0, PAGE_SIZE, 4)
-        )
-        lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
+        output = f"Error: fault\n{_page_output(data, address)}"
         with self.assertRaisesRegex(AcquisitionError, "reported_error"):
-            _parse_page("\n".join(lines), address)
+            _parse_page(output, address)
 
     def test_page_parser_rejects_shifted_words_and_missing_marker(self):
         address = 0x08000000 + PAGE_BASE
         data = b"\xff" * PAGE_SIZE
-
-        def output(start, include_marker):
-            lines = ["DPIDR 0x6ba02477", "AP1_IDR 0x84770001"]
-            lines.extend(
-                f"PAGE_WORD 0x{start + offset:08x} "
-                f"0x{int.from_bytes(data[offset : offset + 4], 'little'):08x}"
-                for offset in range(0, PAGE_SIZE, 4)
-            )
-            if include_marker:
-                lines.append(f"PAGE_COMPLETE {address} {PAGE_SIZE};")
-            return "\n".join(lines)
+        words, marker = _page_output(data, address).rsplit("\n", 1)
+        shifted_words = _page_output(data, address + 4).rsplit("\n", 1)[0]
 
         with self.assertRaisesRegex(AcquisitionError, "misaddressed"):
-            _parse_page(output(address + 4, True), address)
+            _parse_page(f"{shifted_words}\n{marker}", address)
         with self.assertRaisesRegex(AcquisitionError, "completion_marker"):
-            _parse_page(output(address, False), address)
+            _parse_page(words, address)
 
     def test_acquisition_rejects_other_openocd_versions(self):
         with (
@@ -386,7 +371,7 @@ class EnrollmentTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(code, 0)
-            acquire.assert_called_once_with(None)
+            acquire.assert_called_once_with(None, probe="stlink")
             self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
             combined = stdout.getvalue() + stderr.getvalue()
             self.assertNotIn(IDENTITY.decode(), combined)
@@ -477,6 +462,115 @@ class EnrollmentTests(unittest.TestCase):
             self.assertEqual(code, 2)
             acquire.assert_not_called()
             self.assertFalse(output.exists())
+
+
+class FlipperDapProbeTests(unittest.TestCase):
+    def test_flipper_dap_reads_without_a_voltage_line(self):
+        region = g0401_image()[PAGE_BASE : PAGE_BASE + PAGE_COUNT * PAGE_SIZE]
+        calls = []
+
+        def fake_run(argv, _timeout):
+            calls.append(argv)
+            if "--version" in argv:
+                return "Open On-Chip Debugger 0.12.0\n"
+            if argv[-1] == "init; shutdown":
+                return "Info : CMSIS-DAP: SWD supported\nInfo : SWD DPIDR 0x6ba02477\n"
+            address = int(argv[-1].split()[1])
+            return _page_output(_page_at(region, address), address)
+
+        with patch("myq_local.acquire._run", side_effect=fake_run):
+            acquired, voltage = acquire_g0401_pages(
+                Path(sys.executable), probe="flipper-dap"
+            )
+        self.assertEqual(acquired, region)
+        self.assertIsNone(voltage)
+        self.assertEqual(len(calls), 8)
+        configs = {argv[2] for argv in calls[1:]}
+        self.assertEqual({Path(c).name for c in configs}, {"g0401-cmsis-dap.cfg"})
+
+    def test_stlink_still_requires_its_voltage_line(self):
+        with (
+            patch(
+                "myq_local.acquire._run",
+                side_effect=[
+                    "Open On-Chip Debugger 0.12.0\n",
+                    "Info : SWD DPIDR 0x6ba02477\n",
+                ],
+            ),
+            self.assertRaisesRegex(AcquisitionError, "target_voltage_unavailable"),
+        ):
+            acquire_g0401_pages(Path(sys.executable))
+
+    def test_flipper_dap_still_checks_the_debug_identity(self):
+        with (
+            patch(
+                "myq_local.acquire._run",
+                side_effect=[
+                    "Open On-Chip Debugger 0.12.0\n",
+                    "Info : SWD DPIDR 0x00000001\n",
+                ],
+            ),
+            self.assertRaisesRegex(AcquisitionError, "debug_port_identity"),
+        ):
+            acquire_g0401_pages(Path(sys.executable), probe="flipper-dap")
+
+    def test_flipper_dap_keeps_the_voltage_range_if_one_is_reported(self):
+        with (
+            patch(
+                "myq_local.acquire._run",
+                side_effect=[
+                    "Open On-Chip Debugger 0.12.0\n",
+                    "Info : Target voltage: 1.80\nInfo : SWD DPIDR 0x6ba02477\n",
+                ],
+            ),
+            self.assertRaisesRegex(AcquisitionError, "target_voltage_outside"),
+        ):
+            acquire_g0401_pages(Path(sys.executable), probe="flipper-dap")
+
+    def test_unknown_probe_is_refused_before_openocd_runs(self):
+        with (
+            patch("myq_local.acquire._run") as run,
+            self.assertRaisesRegex(AcquisitionError, "unsupported_debug_probe"),
+        ):
+            acquire_g0401_pages(Path(sys.executable), probe="jlink")
+        run.assert_not_called()
+
+    def test_acquire_cli_flipper_dap_wiring_and_no_voltage_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "enrollment.json"
+            region = g0401_image()[PAGE_BASE : PAGE_BASE + PAGE_COUNT * PAGE_SIZE]
+            stdout, stderr = StringIO(), StringIO()
+            with (
+                patch("builtins.input", return_value="READY"),
+                patch(
+                    "myq_local.enroll.acquire_g0401_pages",
+                    return_value=(region, None),
+                ) as acquire,
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                code = main(
+                    [
+                        "acquire",
+                        "--model",
+                        "MYQ-G0401-ES",
+                        "--firmware",
+                        "1.10",
+                        "--output",
+                        str(output),
+                        "--probe",
+                        "flipper-dap",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            acquire.assert_called_once_with(None, probe="flipper-dap")
+            text = stdout.getvalue() + stderr.getvalue()
+            self.assertIn("Flipper GPIO pin 8 (GND) to J3 pin 3", text)
+            self.assertIn("target voltage not measured", text)
+            self.assertNotIn(" V. Enrollment", text)
+            self.assertNotIn(IDENTITY.decode(), text)
+            self.assertNotIn(KEY.hex(), text)
+            self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":
